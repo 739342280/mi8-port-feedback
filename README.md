@@ -21,6 +21,7 @@ Public issue tracker for a community port of **AGNOS + Sunnypilot 2026** to the 
 ## Docs
 
 - [docs/update-2026-12-05.md](docs/update-2026-12-05.md) - bench verification and car config compatibility
+- [docs/update-2026-12-05-mads.md](docs/update-2026-12-05-mads.md) - MADS behavior verification
 - [docs/features-2026-12-05.md](docs/features-2026-12-05.md) - implemented features
 - [docs/dev-log-2026-12-05.md](docs/dev-log-2026-12-05.md) - full development log
 - [docs/update-2026-12-04-evening.md](docs/update-2026-12-04-evening.md)

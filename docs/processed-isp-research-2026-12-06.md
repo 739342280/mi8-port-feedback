@@ -1,10 +1,30 @@
-# Mi 8 PROCESSED ISP 研究记录（2026-12-05 ～ 12-06）
+# PROCESSED ISP 研究记录（2026-12-05 ～ 12-06）
 
-> 目标：让 Mi 8（SDM845）的 openpilot 走硬件 ISP（IFE PROCESSED）出图，
-> 替代 CPU 软件 debayer，降低 camerad CPU 占用（RAW 三相机约 143%）。
+> **2026-12-06 03:00 重大突破：PROCESSED 已成功出图！**
 >
-> 当前状态：**流水线已能配置并出帧（20fps），但输出为恒定帧（纯黑/常值），
-> 尚未产出有效图像**。本文件记录全部进展、已修复项与剩余方向。
+> 根因：IMX363 / S5K3M3 没有 color_correct_matrix，
+> COLOR_CORRECT 模块系数为 0 → 整个输出被压成恒定值（表现为"黑屏/恒定帧"）。
+>
+> 修复：为两款传感器加入 identity CCM（对角 0x400），
+> 并给 S5K3M3 补充厂商 gamma + linearization 数据。
+>
+> 验证结果（三相机混合模式）：
+>   宽视角 PROCESSED：20.1fps，真实图像（Y 均值 ~83，范围 47~168）
+>   窄视角 PROCESSED：20.1fps，真实图像（Y 均值 ~77，范围 51~161）
+>   驾驶员 RAW：20.1fps
+>   camerad CPU：约 82%（全 RAW 为 143%）
+>   连续运行 4 分钟无重启、无 assert、温度 75°C（热区上限）
+>
+> 出图验证方式：visionipc 取帧（stride=1024）→ numpy → PNG，
+> 图像内容为真实桌面场景（线缆/木纹/设备支架），确认非测试图。
+>
+> 遗留项：
+>   1. CCM 为 identity（颜色不准确，需从厂商 tuning 提取真实 CCM）
+>   2. 长焦借用主摄 gamma（需提取长焦自己的 tuning）
+>   3. 驾驶员相机仍为 RAW（BPS 路径被 ICP 固件 SYS_ERROR 阻塞）
+>   4. 内核偶发 "Bandwidth Update Failed"（不影响出图，待查）
+>
+> 以下为完整研究过程记录（含此前失败尝试与诊断方法）。
 
 ---
 

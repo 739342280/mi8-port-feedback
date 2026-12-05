@@ -24,6 +24,7 @@ Public issue tracker for a community port of **AGNOS + Sunnypilot 2026** to the 
 - [docs/update-2026-12-05-mads.md](docs/update-2026-12-05-mads.md) - MADS behavior verification
 - [docs/features-2026-12-05.md](docs/features-2026-12-05.md) - implemented features
 - [docs/dev-log-2026-12-05.md](docs/dev-log-2026-12-05.md) - full development log
+- [docs/processed-isp-research-2026-12-06.md](docs/processed-isp-research-2026-12-06.md) - PROCESSED ISP research notes (CDM fix, clock mode, chromatix LUT, current blocker)
 - [docs/update-2026-12-04-evening.md](docs/update-2026-12-04-evening.md)
 - [docs/stability-report.md](docs/stability-report.md)
 - [docs/diagnostics-2026-12-04.md](docs/diagnostics-2026-12-04.md)

@@ -1,0 +1,130 @@
+# Mi 8 PROCESSED ISP 研究记录（2026-12-05 ～ 12-06）
+
+> 目标：让 Mi 8（SDM845）的 openpilot 走硬件 ISP（IFE PROCESSED）出图，
+> 替代 CPU 软件 debayer，降低 camerad CPU 占用（RAW 三相机约 143%）。
+>
+> 当前状态：**流水线已能配置并出帧（20fps），但输出为恒定帧（纯黑/常值），
+> 尚未产出有效图像**。本文件记录全部进展、已修复项与剩余方向。
+
+---
+
+## 一、结论摘要
+
+| 项目 | 状态 |
+|---|---|
+| IFE/CDM 配置被内核接受 | ✅ 已解决（原来报 Invalid command） |
+| IFE 出帧（fence/帧同步） | ✅ 20fps |
+| 输出有效像素 | ❌ 恒定帧（Y≈30） |
+| camerad CPU（PROCESSED 双后视） | ✅ 约 3.5%（RAW 约 143%） |
+| 驾驶员相机 BPS 路径 | ❌ ICP 固件 SYS_ERROR |
+| 厂商 tuning LUT 提取 | ✅ 已打通（chromatix） |
+| 厂商相机 HAL 提取 | ✅ 已从 Mi 8 官方 ROM 取得 |
+
+---
+
+## 二、关键修复（已保留在代码中）
+
+### 1. CDM "Invalid command IRQ" 根因（关键）
+
+- 现象：IFE 配置提交后 CDM 报 `Invalid command IRQ, Need HW reset`，
+  随后 `config done completion timeout`。
+- 根因：IMX363 没有 linearization_pts，`write_cont(..., {})` 生成了
+  **count=0 的 REG_CONT 命令**；Mi 8 的 CDM 硬件把零长度命令判为非法。
+- 修复：`cdm.cc` 的 `write_cont` 遇到空 vector 直接返回 0（不生成命令）。
+- 验证：用 MI8_CDM_MAX_CMDS 逐条截断 CDM 指令流二分定位（N=16 通过，N=32 失败）。
+
+### 2. IFE 时钟/带宽 usage_type（关键）
+
+- comma 的 ife.h 使用 `usage_type=1（dual mode），num_rdi=4`。
+- Mi 8 该配置下 IFE 时钟未生效、输出恒为黑。
+- 改为 `usage_type=0（single），num_rdi=0` 后输出值发生变化（16→30），
+  说明 IFE 管线开始真正参与处理（但输入仍是常量）。
+
+### 3. CAMIF 寄存器语义（已确认）
+
+- 用 Linux 主线 camss `camss-vfe-17x.c` 对照：
+  - `0x47c`（CAMIF_CFG）= VFE_OUTPUT_EN(bit6) | BUS_OUTPUT_EN(bit7) | RAW_CROP_EN(bit22)
+  - openpilot 写入 `0x004000c0` 与 camx 源码一致 ✅
+  - `0xce4` = RAW_CROP_WIDTH_CFG，`0xce8` = RAW_CROP_HEIGHT_CFG，
+    低 14 位 first、高 14 位 last。
+- 原 ife.h 写入 `{0, 0}`（零尺寸裁剪），已修为全帧裁剪（未改变最终结果，
+  但语义上必须修）。
+
+### 4. 厂商 tuning LUT（chromatix）提取
+
+文件：`com.qti.tuned.default.bin`（12MB，QTI Chromatix v1.1）
+
+已解出：
+- 头部 0xC4 字节；块表在 0x98（3 个块，记录 index/offset/size）：
+  - 块0 1.43MB，块1 10.4MB（主摄），块2 312KB
+  - 块1 起 + 块1 大小 = 块2 起；块2 起 + 块2 大小 = 文件尾 ✅
+- 模块表：0xC0 起 18481 条 × 64 字节：
+  `[u32 size][u32 module_id][name 32B][保留 16B][0xFFFFFFFF][u32 偏移]`
+- 记录数据 = 块1起 + (偏移 - 大小)，逐条模组 ID 结尾验证通过。
+- 已提取并应用：IMX363 gamma16 LUT（64 值，0..1024）。
+- 已提取：linearization34 控制点（14-bit 域 float 表）。
+
+应用厂商 gamma 后输出从 Y=16 变为 Y=30（gamma 生效），但仍恒定。
+
+### 5. Mi 8 官方相机 HAL 提取（MIUI 12.5，Android 10）
+
+- 线刷包：`dipper_images_V12.5.2.0.QEACNXM_...tgz`
+- `vendor.img` / `system.img` 均为 Android sparse 格式，已用 Python 解包为 ext4。
+- Mi 8 相机 HAL 实际是 **32 位**：
+  - `/lib/hw/camera.qcom.so`（3.27MB）
+  - `/lib/hw/com.qti.chi.override.so`（1.1MB）
+- 反汇编确认：Mi 8 camx 的 CAMIF 寄存器写入布局与 openpilot ife.h 同构
+  （0x478×2、0x488×3、0x49c×2、0xce4×2）。
+
+---
+
+## 三、仍未解决：IFE 输出恒定帧
+
+### 证据
+
+- IFE 输出帧内容逐字节恒定（Y=28~30，UV≈39.6），与曝光/LUT/位深配置无关。
+- 改 gamma LUT 会改变常数值（16→30），说明模块链在运行。
+- 强制曝光（gain 60/2000）不影响输出。
+- linearization LUT 换多套（占位/无/厂商/缩放）都不影响。
+- bits_per_pixel 10↔12 不影响。
+
+### 判断
+
+IFE 模块链在运行，但**输入到处理链的数据是常量**，
+可能原因（按可能性排序）：
+
+1. IFE top / 输入 mux 配置未正确选择 CSID 数据源
+2. 模块使能位（0x40/0x44/0x48/0x4c 等）与 Mi 8 期望不一致
+3. 各 IQ 模块默认值仍按 12bit 传感器假设（需逐项对比 camx 初始化）
+4. 内核 CSID→IFE IPP 数据通路问题（需要寄存器级确认，/dev/mem 当前不可用）
+
+### 后续可走路线
+
+A. 从 Mi 8 的 `camera.qcom.so` 提取 IFE 初始化寄存器写入表，
+   与 openpilot `ife.h` 逐项对比（推荐，已有 HAL 与 camx 源码）。
+B. 内核寄存器级跟踪（需要 /dev/mem 或可调试内核）。
+C. 放弃 PROCESSED，优化 RAW 路径 CPU。
+
+---
+
+## 四、当前设备改动清单（RAW 已恢复，改动保留）
+
+| 文件 | 改动 | 对 RAW 影响 |
+|---|---|---|
+| `system/camerad/cameras/cdm.cc` | write_cont 空数据跳过 | 无 |
+| `system/camerad/cameras/ife.h` | MI8_NO_LUT 包裹 LUT 段；CAMIF crop 全帧 | 无（RAW 不走 IFE 处理） |
+| `system/camerad/cameras/spectra.cc` | clock/bw blob usage_type=0、num_rdi=0 | 无 |
+| `system/camerad/sensors/imx363.cc` | 厂商 gamma LUT 数组 + linearization 占位 | 无（RAW 不用） |
+| `system/camerad/cameras/hw.h` | 各相机 output_type 已恢复 ISP_RAW_OUTPUT | — |
+
+设备当前状态：全 RAW 三相机正常出图，comma 运行中。
+
+---
+
+## 五、附：关键日志/工具位置
+
+- 调试日志：`Mi8移植调试日志.md`
+- 本机保留的 ROM/镜像：`/root/vendor_raw.img`、`/root/system_raw.img`
+- 相机 HAL：`/root/mi8_camera.qcom.so`
+- chromatix 分析脚本与数据：`/root/tuned_default.bin`（PC/本机）
+- 常用测试脚本：`/tmp/vipc_save.py`、`/tmp/vipc_raw.py`、`/tmp/renew_qual.py`
